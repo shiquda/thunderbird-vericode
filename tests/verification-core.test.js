@@ -11,6 +11,25 @@ runInNewContext(readFileSync(new URL("../lib/verification-core.js", import.meta.
 });
 const { VerificationCodeExtractor } = module.exports;
 
+test("Razer: an account authentication instruction with a short expiry delivers a code", async () => {
+	const extractor = new VerificationCodeExtractor();
+	const text = "Razer ID: 2-Step Authentication\nPlease use the code below to authenticate your account:\n" +
+		"123456\nThis code will expire in 3 minutes and can only be used once.\nSingapore 138538";
+	assert.equal(extractor.extractVerificationCode(text), "123456");
+	assert.equal((await extractor.testExtraction(text)).code, "123456");
+});
+
+test("Account identifiers stay excluded without both an instruction and a code lifetime", () => {
+	const extractor = new VerificationCodeExtractor();
+	for (const text of [
+		"Login verification. Account number: 123456",
+		"Login verification. Account: 123456 This code will expire in 3 minutes.",
+		"Please use the code below to authenticate your account: 123456",
+	]) {
+		assert.equal(extractor.extractVerificationCode(text), null, text);
+	}
+});
+
 test("Sample regression: Brim Financial alphanumeric code 3CWTRQ is detected, street number 4101 ignored", () => {
 	const extractor = new VerificationCodeExtractor();
 	const subject = "Verification code";
