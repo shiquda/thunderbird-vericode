@@ -87,8 +87,8 @@ async function loadOptions() {
 		loaded = true;
 		settingsFields.disabled = false;
 		updateSaveStatus();
-	} catch (error) {
-		console.error("Could not load settings:", error);
+	} catch {
+		console.error("Vericode: could not load settings.");
 		showStatus("Could not load settings. Reopen this page to try again.", "error");
 	}
 }
@@ -303,8 +303,8 @@ async function flushChanges() {
 		await browser.storage.local.set(patch);
 		Object.assign(savedValues, patch);
 		storageError = false;
-	} catch (error) {
-		console.error("Could not save settings:", error);
+	} catch {
+		console.error("Vericode: could not save settings.");
 		failed = true;
 		storageError = true;
 		for (const [key, value] of Object.entries(patch)) {
@@ -439,8 +439,8 @@ async function testVerificationCode() {
 					});
 			}
 		}
-	} catch (error) {
-		console.error("Test extraction error:", error);
+	} catch {
+		console.error("Vericode: could not test the sample.");
 		showTestResult("no-code", { message: "Could not test this text. Check your patterns and try again." });
 	}
 }
@@ -510,7 +510,9 @@ window.addEventListener("pagehide", () => {
 	if (pendingChanges.size) {
 		// Send the final patch before this document goes away. The storage API
 		// handles requests in order even when a previous write is still pending.
-		void browser.storage.local.set(Object.fromEntries(pendingChanges)).catch(console.error);
+		void browser.storage.local.set(Object.fromEntries(pendingChanges)).catch(() => {
+			console.error("Vericode: could not save pending settings.");
+		});
 	}
 });
 restoreDefaultsButton.addEventListener("click", restoreDefaults);

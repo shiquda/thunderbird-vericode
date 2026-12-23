@@ -40,7 +40,6 @@ function loadSettings() {
 		.then((result) => {
 			if (version !== settingsLoadVersion) return settings;
 			settings = result;
-			console.log("Settings loaded:", settings);
 
 			// Update verification extractor configuration
 			verificationExtractor.updateConfig(settings);
@@ -95,8 +94,8 @@ async function checkMessageForVerificationCode(header) {
 			: await browser.messages.get(header.id);
 		const result = await verificationExtractor.inspectMessage(message, () => readMessageBody(message));
 		return result.code;
-	} catch (error) {
-		console.error("Error checking email verification code:", error);
+	} catch {
+		console.error("Vericode: could not check a message.");
 		return null;
 	}
 }
@@ -135,7 +134,9 @@ async function createCodeNotification(message, text, verificationCode = null) {
 	if (settings.notificationTimeout > 0) {
 		setTimeout(() => {
 			pendingCopies.delete(notificationId);
-			browser.notifications.clear(notificationId).catch(console.error);
+			browser.notifications.clear(notificationId).catch(() => {
+				console.error("Vericode: could not clear a notification.");
+			});
 		}, settings.notificationTimeout);
 	}
 	return notificationId;
@@ -183,8 +184,8 @@ async function copyCodeAndProcessMessage(message, verificationCode) {
 		copied = true;
 		await processCopiedMessage(message.id, action);
 		return true;
-	} catch (error) {
-		console.error("Failed to copy or process verification email:", error);
+	} catch {
+		console.error(copied ? "Vericode: could not process the copied message." : "Vericode: could not copy the code.");
 		const text = copied
 			? "Code copied, but the email could not be processed. Check the email and your account settings."
 			: "Could not copy the code. The email was not moved. Open the email to copy it manually.";
@@ -224,9 +225,6 @@ async function handleNewMail(folder, messageList) {
 		const verificationCode = await checkMessageForVerificationCode(message);
 
 		if (verificationCode) {
-			console.log(
-				`Found verification code in email ${message.id}: ${verificationCode}`
-			);
 			if (settings.autoCopy) {
 				await autoCopyToClipboard(message, verificationCode);
 			} else {
@@ -245,21 +243,23 @@ async function init() {
 	await loadSettings();
 
 	// Listen for new mail events
-	browser.messages.onNewMailReceived.addListener(handleNewMail);
+	browser.messages.onNewMailReceived.addListener((folder, list) =>
+		handleNewMail(folder, list).catch(() => console.error("Vericode: could not process new mail."))
+	);
 	browser.notifications.onClicked.addListener((notificationId) => {
-		handleNotificationClick(notificationId).catch(console.error);
+		handleNotificationClick(notificationId).catch(() => {
+			console.error("Vericode: could not handle a notification click.");
+		});
 	});
 	browser.notifications.onClosed.addListener((notificationId) => {
 		pendingCopies.delete(notificationId);
 	});
-	browser.storage.onChanged.addListener((_, __) => {
-		loadSettings();
+	browser.storage.onChanged.addListener(() => {
+		loadSettings().catch(() => console.error("Vericode: could not reload settings."));
 	});
-
-	console.log("Thunderbird Vericode plugin initialized");
 }
 
 // Start plugin
-init().catch((error) => {
-	console.error("Error initializing plugin:", error);
+init().catch(() => {
+	console.error("Vericode: initialization failed.");
 });

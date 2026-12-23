@@ -18,11 +18,14 @@ async function setup({ action = "none", writeClipboard, trash = true, failMove =
 		[1, { id: 1, author: "First <first@example.invalid>", folder: inbox }],
 		[2, { id: 2, author: "Second <second@example.invalid>", folder: secondInbox }],
 	]);
-	const state = { clipboard: null, operations: [], accounts: [], notifications: new Map() };
+	const state = { diagnostics: [], clipboard: null, operations: [], accounts: [], notifications: new Map() };
 	const listeners = { clicked: [], closed: [], newMail: [] };
 	const context = {
 		module: { exports: {} },
-		console: { log() {}, error() {} },
+		console: {
+			log: (...args) => state.diagnostics.push(args),
+			error: (...args) => state.diagnostics.push(args),
+		},
 		setTimeout() { throw new Error("Tests disable notification expiry"); },
 		navigator: { clipboard: { async writeText(code) {
 			if (writeClipboard) await writeClipboard(code);
@@ -211,6 +214,37 @@ test("Disabled detection, a split label and a body alone do not trigger the subj
 	]) {
 		assert.deepEqual((await receive(sample)).notices, []);
 	}
+});
+
+test("Successful detection and ordinary exclusions do not log codes or settings", async () => {
+	for (const settings of [{}, { excludedEmails: "sender@example.invalid" }, { excludeRegex: "private" }]) {
+		const result = await receive({ settings, body: "Private" });
+		assert.deepEqual(result.diagnostics, []);
+	}
+	const generic = await receive({ subject: "Login", body: "Your verification code is 482913." });
+	assert.equal(generic.notices.length, 1);
+	assert.deepEqual(generic.diagnostics, []);
+});
+
+test("Diagnostic messages identify the failed operation without raw patterns or exceptions", async () => {
+	const app = await setup({
+		settings: { regexItems: [{ pattern: "[private" }], excludeRegex: "[secret" },
+		writeClipboard: async () => { throw new Error("Untrusted clipboard details"); },
+	});
+	await app.click(await app.create(1, "123456"));
+	assert.deepEqual(app.state.diagnostics, [
+		["Vericode: invalid detection pattern."],
+		["Vericode: invalid exclusion pattern."],
+		["Vericode: could not copy the code."],
+	]);
+});
+
+test("Rejected notification promises do not disclose the original error", async () => {
+	const app = await setup();
+	app.browser.notifications.create = async () => { throw new Error("Private notification details"); };
+	const message = { ...app.messages.get(1), subject: "Ваш код – 0482" };
+	await app.listeners.newMail[0](message.folder, { messages: [message] });
+	assert.deepEqual(app.state.diagnostics, [["Vericode: could not process new mail."]]);
 });
 
 test("Clicking one of several notifications copies and archives only its email", async () => {
