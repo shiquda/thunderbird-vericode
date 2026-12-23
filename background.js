@@ -49,83 +49,52 @@ function loadSettings() {
 		});
 }
 
+// Empty text is valid. An unavailable body must not clear a content exclusion.
+async function readMessageBody(message) {
+	if (message.headersOnly) return null;
+	const full = await browser.messages.getFull(message.id);
+	if (full.decryptionStatus === "fail" || full.decryptionStatus === "skipped") return null;
 
-// Check if email content contains verification code
-async function checkMessageForVerificationCode(messageId) {
+	let parts;
 	try {
-		// Get complete email content
-		const messagePart = await browser.messages.getFull(messageId);
+		parts = await browser.messages.listInlineTextParts(message.id);
+	} catch {
+		// Older versions may only expose the MIME tree via getFull.
+		parts = [];
+	}
 
-		// Get email subject and content
-		const message = await browser.messages.get(messageId);
-		const subject = message.subject || "";
-
-		// Get email text content
-		let textContent = "";
-
-		// Get inline text parts
-		try {
-			const inlineTextParts = await browser.messages.listInlineTextParts(
-				messageId
-			);
-			for (const part of inlineTextParts) {
-				if (part.contentType === "text/plain") {
-					textContent += part.content + " ";
-				} else if (part.contentType === "text/html") {
-					// Convert HTML to plain text
-					const plainText = await browser.messengerUtilities.convertToPlainText(
-						part.content
-					);
-					textContent += plainText + " ";
-				}
+	if (!parts.length) {
+		function collect(part) {
+			if (part.name || part.contentType === "message/rfc822") return;
+			if (typeof part.body === "string") {
+				parts.push({ contentType: part.contentType, content: part.body });
 			}
-		} catch (error) {
-			console.log(
-				"Failed to get inline text parts, trying to extract content from messagePart",
-				error
-			);
-
-			// If listInlineTextParts method is not supported, try to extract content from messagePart
-			if (messagePart.body) {
-				textContent += messagePart.body + " ";
-			}
-
-			// Recursively check all parts
-			function extractTextFromParts(parts) {
-				if (!parts) return;
-
-				for (const part of parts) {
-					if (
-						part.body &&
-						part.contentType &&
-						part.contentType.startsWith("text/")
-					) {
-						textContent += part.body + " ";
-					}
-					if (part.parts) {
-						extractTextFromParts(part.parts);
-					}
-				}
-			}
-
-			if (messagePart.parts) {
-				extractTextFromParts(messagePart.parts);
-			}
+			for (const child of part.parts || []) collect(child);
 		}
+		collect(full);
+	}
 
-		// Look for verification code in subject and content
-		const combinedText = subject + " " + textContent;
+	const text = [];
+	for (const { contentType, content } of parts) {
+		if (contentType && contentType !== "text/plain" && contentType !== "text/html") continue;
+		if (typeof content !== "string") return null;
+		const plain = contentType === "text/html"
+			? await browser.messengerUtilities.convertToPlainText(content)
+			: content;
+		if (typeof plain !== "string") return null;
+		text.push(plain);
+	}
+	return text.length ? text.join(" ") : null;
+}
 
-		// Check if message should be excluded
-		const shouldExclude = await verificationExtractor.shouldExcludeMessage(message, combinedText);
-		if (shouldExclude) {
-			console.log("Message excluded based on exclusion rules");
-			return null;
-		}
-
-		const verificationCode = verificationExtractor.extractVerificationCode(combinedText);
-
-		return verificationCode;
+async function checkMessageForVerificationCode(header) {
+	try {
+		// New-mail headers can be incomplete while IMAP is still syncing.
+		const message = header.author && header.subject
+			? header
+			: await browser.messages.get(header.id);
+		const result = await verificationExtractor.inspectMessage(message, () => readMessageBody(message));
+		return result.code;
 	} catch (error) {
 		console.error("Error checking email verification code:", error);
 		return null;
@@ -252,7 +221,7 @@ async function handleNewMail(folder, messageList) {
 
 	// Check each new email
 	for (const message of messageList.messages) {
-		const verificationCode = await checkMessageForVerificationCode(message.id);
+		const verificationCode = await checkMessageForVerificationCode(message);
 
 		if (verificationCode) {
 			console.log(

@@ -353,9 +353,9 @@ function showStatus(message, type) {
 
 // Test verification code detection
 async function testVerificationCode() {
-	const text = testInput.value.trim();
+	const text = testInput.value;
 
-	if (!text) {
+	if (!text.trim()) {
 		showTestResult("empty");
 		return;
 	}

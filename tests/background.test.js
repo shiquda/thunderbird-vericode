@@ -6,7 +6,7 @@ import { runInNewContext } from "node:vm";
 const core = readFileSync(new URL("../lib/verification-core.js", import.meta.url), "utf8");
 const background = readFileSync(new URL("../background.js", import.meta.url), "utf8");
 
-async function setup({ action = "none", writeClipboard, trash = true, failMove = false } = {}) {
+async function setup({ action = "none", writeClipboard, trash = true, failMove = false, settings = {} } = {}) {
 	const inbox = { id: "a://Inbox", accountId: "a", path: "/Inbox" };
 	const trashFolder = { id: "a://Trash", accountId: "a", path: "/Trash", specialUse: ["trash"] };
 	const secondInbox = { id: "b://Inbox", accountId: "b", path: "/Inbox" };
@@ -19,7 +19,7 @@ async function setup({ action = "none", writeClipboard, trash = true, failMove =
 		[2, { id: 2, author: "Second <second@example.invalid>", folder: secondInbox }],
 	]);
 	const state = { clipboard: null, operations: [], accounts: [], notifications: new Map() };
-	const listeners = { clicked: [], closed: [] };
+	const listeners = { clicked: [], closed: [], newMail: [] };
 	const context = {
 		module: { exports: {} },
 		console: { log() {}, error() {} },
@@ -32,19 +32,19 @@ async function setup({ action = "none", writeClipboard, trash = true, failMove =
 			runtime: { getURL: path => path },
 			storage: {
 				local: {
-					get: async defaults => ({ ...defaults, postCopyAction: action, notificationTimeout: 0 }),
+					get: async defaults => ({ ...defaults, postCopyAction: action, notificationTimeout: 0, ...settings }),
 					set: async values => { if ("postCopyAction" in values) action = values.postCopyAction; },
 				},
 				onChanged: { addListener() {} },
 			},
-			messengerUtilities: { parseMailboxString: async author => [{ name: author }] },
+			messengerUtilities: { parseMailboxString: async author => [{ name: author, email: author }] },
 			accounts: { async get(accountId) {
 				state.accounts.push(accountId);
 				if (!trashFolders.has(accountId)) throw new Error("Unknown account");
 				return { id: accountId, folders: trash ? [{ subFolders: [trashFolders.get(accountId)] }] : [] };
 			} },
 			messages: {
-				onNewMailReceived: { addListener() {} },
+				onNewMailReceived: { addListener: fn => listeners.newMail.push(fn) },
 				get: async id => messages.get(id),
 				async archive(ids) {
 					state.operations.push({ kind: "archive", ids: [...ids], clipboard: state.clipboard });
@@ -75,11 +75,143 @@ async function setup({ action = "none", writeClipboard, trash = true, failMove =
 	await runInNewContext(background, context);
 	const evaluate = code => runInNewContext(code, context);
 	return {
-		state, messages, listeners, evaluate,
+		state, messages, listeners, evaluate, browser: context.browser,
 		create: (id, code) => evaluate(`createNotificationWithCopyButton(${JSON.stringify(messages.get(id))}, ${JSON.stringify(code)})`),
 		click: id => evaluate(`handleNotificationClick(${JSON.stringify(id)})`),
 	};
 }
+
+async function receive({
+	subject = "Ваш код – 0482", body, settings = {}, author = "sender@example.invalid",
+	parse, full, inline, headersOnly = false,
+} = {}) {
+	const app = await setup({ settings });
+	const message = app.messages.get(1);
+	Object.assign(message, { subject, author, headersOnly });
+	if (parse) app.browser.messengerUtilities.parseMailboxString = parse;
+	app.browser.messengerUtilities.convertToPlainText = async html => html.replace(/<[^>]+>/g, "");
+	let bodyReads = 0;
+	app.browser.messages.getFull = async () => {
+		bodyReads++;
+		if (full) return full;
+		if (body === undefined) throw new Error("IMAP body not ready");
+		return { body };
+	};
+	app.browser.messages.listInlineTextParts = inline || (async () => [{ contentType: "text/plain", content: body }]);
+	await app.listeners.newMail[0](message.folder, { messages: [message] });
+	return { ...app.state, bodyReads, notices: [...app.state.notifications.values()].map(item => item.message) };
+}
+
+test("An exact Russian subject can notify before IMAP delivers the body", async () => {
+	const result = await receive();
+	assert.equal(result.bodyReads, 0);
+	assert.deepEqual(result.notices, ["Verification code: 0482."]);
+});
+
+test("Content rules distinguish unavailable mail from an available empty body", async () => {
+	const settings = { excludeRegex: "ignore me" };
+	for (const subject of ["Ваш код – 0482", "Your verification code is 492308"]) {
+		for (const sample of [
+			{}, { body: "Ignore me" }, { headersOnly: true, body: "" },
+			{ full: { parts: [] }, inline: async () => [] },
+			{ full: { decryptionStatus: "fail" }, body: "" },
+		]) {
+			assert.deepEqual((await receive({ settings, subject, ...sample })).notices, []);
+		}
+		for (const body of ["", "  ", "Allowed"]) {
+			const result = await receive({ settings, subject, body });
+			assert.equal(result.bodyReads, 1);
+			assert.equal(result.notices.length, 1);
+		}
+	}
+});
+
+test("Empty inline lists and older clients fall back to the full MIME body", async () => {
+	const settings = { excludeRegex: "blocked" };
+	for (const inline of [async () => [], async () => { throw new Error("Unsupported"); }]) {
+		for (const body of ["Allowed", "Blocked"]) {
+			const full = { parts: [{ parts: [{ contentType: "text/plain", body }] }] };
+			const result = await receive({ settings, full, inline });
+			assert.equal(result.notices.length, body === "Allowed" ? 1 : 0);
+		}
+	}
+});
+
+test("HTML content is checked as text, including when falling back to MIME parts", async () => {
+	const settings = { excludeRegex: "private" };
+	const full = { parts: [{ contentType: "text/html", body: "<b>Pri</b>vate" }] };
+	for (const parts of [[], [{ contentType: "text/html", content: "<b>Pri</b>vate" }]]) {
+		const result = await receive({ settings, full, inline: async () => parts });
+		assert.deepEqual(result.notices, []);
+	}
+	const allowed = await receive({
+		settings, full, inline: async () => [{ contentType: "text/html", content: "<b>Allowed</b>" }],
+	});
+	assert.deepEqual(allowed.notices, ["Verification code: 0482."]);
+});
+
+test("A missing, invalid or excluded sender cannot trigger copying or archiving", async () => {
+	const settings = { excludedEmails: "sender@example.invalid", autoCopy: true, postCopyAction: "archive" };
+	for (const sample of [
+		{}, { author: "" }, { parse: async () => [] }, { parse: async () => [{}] },
+		{ parse: async () => [{ email: "unknown" }] },
+		{ parse: async () => { throw new Error("Parse failed"); } },
+		{ parse: async () => [{ email: "ok@example.invalid" }, { email: "Sender@example.invalid" }] },
+	]) {
+		for (const mail of [{}, { subject: "Sign in", body: "Your verification code is 492308." }]) {
+			const result = await receive({ settings, ...mail, ...sample });
+			assert.equal(result.bodyReads, 0);
+			assert.equal(result.clipboard, null);
+			assert.deepEqual(result.operations, []);
+			assert.deepEqual(result.notices, []);
+		}
+	}
+	const allowed = await receive({ settings, author: "ok@example.invalid" });
+	assert.equal(allowed.clipboard, "0482");
+	assert.equal(allowed.operations[0].kind, "archive");
+});
+
+test("Sender exclusions take precedence over content checks on a code subject", async () => {
+	const settings = { excludedEmails: "Sender@example.invalid", excludeRegex: "private" };
+	const skipped = await receive({ settings, body: "Allowed" });
+	assert.equal(skipped.bodyReads, 0);
+	assert.deepEqual(skipped.notices, []);
+
+	const author = "ok@example.invalid";
+	const blocked = await receive({ settings, author, body: "Private" });
+	assert.equal(blocked.bodyReads, 1);
+	assert.deepEqual(blocked.notices, []);
+	const allowed = await receive({ settings, author, body: "Allowed" });
+	assert.deepEqual(allowed.notices, ["Verification code: 0482."]);
+});
+
+test("Only the allowed message in a batch needs a body lookup", async () => {
+	const app = await setup({ settings: { excludedEmails: "first@example.invalid" } });
+	const first = { id: 1, subject: "Sign in", author: "first@example.invalid" };
+	const second = { id: 2, subject: "Sign in", author: "second@example.invalid" };
+	const reads = [];
+	app.browser.messages.getFull = async id => {
+		reads.push(["full", id]);
+		return {};
+	};
+	app.browser.messages.listInlineTextParts = async id => {
+		reads.push(["inline", id]);
+		return [{ contentType: "text/plain", content: "Your verification code is 492308." }];
+	};
+	await app.listeners.newMail[0](app.messages.get(1).folder, { messages: [first, second] });
+	assert.deepEqual(reads, [["full", 2], ["inline", 2]]);
+	assert.deepEqual([...app.state.notifications.values()].map(item => item.message), ["Verification code: 492308."]);
+});
+
+test("Disabled detection, a split label and a body alone do not trigger the subject shortcut", async () => {
+	for (const sample of [
+		{ settings: { enabled: false } }, { subject: "Ваш код", body: "– 0482" },
+		{ subject: "", body: "Ваш код – 0482" },
+		{ settings: { regexItems: [{ pattern: "[0-9]{6}", priority: 1 }] }, body: "Allowed" },
+	]) {
+		assert.deepEqual((await receive(sample)).notices, []);
+	}
+});
 
 test("Clicking one of several notifications copies and archives only its email", async () => {
 	const app = await setup({ action: "archive" });

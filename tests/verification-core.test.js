@@ -30,6 +30,78 @@ test("Account identifiers stay excluded without both an instruction and a code l
 	}
 });
 
+test("Russian standalone subjects preserve leading zeros in detection and the test panel", async () => {
+	const extractor = new VerificationCodeExtractor();
+	for (const subject of ["Ваш код – 0482", "ВАШ\u00a0КОД\u202f—\u00a00482", "Ваш код: 0482."]) {
+		assert.equal(extractor.extractVerificationCode(subject), "0482");
+		assert.equal((await extractor.testExtraction(subject)).code, "0482");
+	}
+});
+
+test("Russian amounts, promotions, dates and partial numbers are not standalone codes", () => {
+	const extractor = new VerificationCodeExtractor({ keywords: "код, входа, подтверждения" });
+	for (const subject of [
+		"Ваш код – 0482 руб.", "Ваш промокод – 0482", "Ваш код – 0482-34",
+		"Ваш код – 01.04.2026", "Ваш код – 123", "Ваш код – 123456789",
+	]) {
+		assert.equal(extractor.extractVerificationCode(subject), null, subject);
+	}
+});
+
+test("Keyword proximity cannot turn a ruble amount or a discount into a code", async () => {
+	const extractor = new VerificationCodeExtractor({ keywords: "код" });
+	for (const suffix of ["руб.", "рублей", "₽", "на скидку"]) {
+		const subject = "Ваш код – 0482 " + suffix;
+		assert.equal(extractor.extractVerificationCode(subject), null);
+		assert.equal((await new VerificationCodeExtractor().testExtraction(subject + "\nLogin verification")).success, false);
+	}
+	assert.equal(extractor.extractVerificationCode("Ваш код – 0482 руб. Verification code: 123456"), "123456");
+});
+
+test("Standalone subjects respect custom patterns in their original context", async () => {
+	const extractor = new VerificationCodeExtractor({
+		regexItems: [{ pattern: "(?<=: )[0-9]{6}(?![0-9])", priority: 1 }],
+	});
+	assert.equal(extractor.extractVerificationCode("Ваш код: 0482"), null);
+	assert.equal(extractor.extractVerificationCode("Ваш код – 012345"), null);
+	assert.equal(extractor.extractVerificationCode("Ваш код: 012345"), "012345");
+	const result = await extractor.testExtraction("Ваш код: 012345\nWelcome");
+	assert.equal(result.code, "012345");
+	assert.equal(result.matchedPattern, "(?<=: )[0-9]{6}(?![0-9])");
+	assert.equal((await extractor.testExtraction("Verification code: 012345")).matchedPattern, result.matchedPattern);
+});
+
+test("The panel keeps standalone subjects separate from body-only and split labels", async () => {
+	const extractor = new VerificationCodeExtractor();
+	assert.equal((await extractor.testExtraction("Ваш код – 0482\r\nСпасибо")).code, "0482");
+	for (const text of ["\nВаш код – 0482", "Ваш код\n– 0482", "Notice\nВаш код – 0482"]) {
+		assert.equal((await extractor.testExtraction(text)).success, false, text);
+	}
+});
+
+test("A sender excluded during a pending body read is still skipped", async () => {
+	const extractor = new VerificationCodeExtractor();
+	const message = { author: "sender@example.invalid", subject: "Sign in" };
+	const result = await extractor.inspectMessage(message, async () => {
+		extractor.updateConfig({ excludedEmails: message.author });
+		return "Your verification code is 492308.";
+	});
+	assert.equal(result.reason, "excluded");
+	assert.equal(result.code, null);
+});
+
+test("The test panel applies exclusions even when the sample has no sender", async () => {
+	const subject = "Ваш код – 0482";
+	for (const excludeRegex of ["Ваш код", "blocked"]) {
+		const extractor = new VerificationCodeExtractor({ excludeRegex });
+		assert.equal((await extractor.testExtraction(subject + "\nBlocked")).reason, "excluded");
+	}
+	const extractor = new VerificationCodeExtractor({ excludedEmails: "skip@example.invalid" });
+	assert.equal((await extractor.testExtraction(subject)).reason, "excluded");
+	assert.equal((await extractor.testExtraction(subject, { author: "SKIP@example.invalid" })).reason, "excluded");
+	assert.equal((await extractor.testExtraction(subject, { author: "ok@example.invalid" })).code, "0482");
+});
+
 test("Sample regression: Brim Financial alphanumeric code 3CWTRQ is detected, street number 4101 ignored", () => {
 	const extractor = new VerificationCodeExtractor();
 	const subject = "Verification code";
