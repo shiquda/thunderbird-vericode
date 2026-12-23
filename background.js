@@ -40,7 +40,6 @@ function loadSettings() {
 		.then((result) => {
 			if (version !== settingsLoadVersion) return settings;
 			settings = result;
-			console.log("Settings loaded:", settings);
 
 			// Update verification extractor configuration
 			verificationExtractor.updateConfig(settings);
@@ -49,85 +48,54 @@ function loadSettings() {
 		});
 }
 
+// Empty text is valid. An unavailable body must not clear a content exclusion.
+async function readMessageBody(message) {
+	if (message.headersOnly) return null;
+	const full = await browser.messages.getFull(message.id);
+	if (full.decryptionStatus === "fail" || full.decryptionStatus === "skipped") return null;
 
-// Check if email content contains verification code
-async function checkMessageForVerificationCode(messageId) {
+	let parts;
 	try {
-		// Get complete email content
-		const messagePart = await browser.messages.getFull(messageId);
+		parts = await browser.messages.listInlineTextParts(message.id);
+	} catch {
+		// Older versions may only expose the MIME tree via getFull.
+		parts = [];
+	}
 
-		// Get email subject and content
-		const message = await browser.messages.get(messageId);
-		const subject = message.subject || "";
-
-		// Get email text content
-		let textContent = "";
-
-		// Get inline text parts
-		try {
-			const inlineTextParts = await browser.messages.listInlineTextParts(
-				messageId
-			);
-			for (const part of inlineTextParts) {
-				if (part.contentType === "text/plain") {
-					textContent += part.content + " ";
-				} else if (part.contentType === "text/html") {
-					// Convert HTML to plain text
-					const plainText = await browser.messengerUtilities.convertToPlainText(
-						part.content
-					);
-					textContent += plainText + " ";
-				}
+	if (!parts.length) {
+		function collect(part) {
+			if (part.name || part.contentType === "message/rfc822") return;
+			if (typeof part.body === "string") {
+				parts.push({ contentType: part.contentType, content: part.body });
 			}
-		} catch (error) {
-			console.log(
-				"Failed to get inline text parts, trying to extract content from messagePart",
-				error
-			);
-
-			// If listInlineTextParts method is not supported, try to extract content from messagePart
-			if (messagePart.body) {
-				textContent += messagePart.body + " ";
-			}
-
-			// Recursively check all parts
-			function extractTextFromParts(parts) {
-				if (!parts) return;
-
-				for (const part of parts) {
-					if (
-						part.body &&
-						part.contentType &&
-						part.contentType.startsWith("text/")
-					) {
-						textContent += part.body + " ";
-					}
-					if (part.parts) {
-						extractTextFromParts(part.parts);
-					}
-				}
-			}
-
-			if (messagePart.parts) {
-				extractTextFromParts(messagePart.parts);
-			}
+			for (const child of part.parts || []) collect(child);
 		}
+		collect(full);
+	}
 
-		// Look for verification code in subject and content
-		const combinedText = subject + " " + textContent;
+	const text = [];
+	for (const { contentType, content } of parts) {
+		if (contentType && contentType !== "text/plain" && contentType !== "text/html") continue;
+		if (typeof content !== "string") return null;
+		const plain = contentType === "text/html"
+			? await browser.messengerUtilities.convertToPlainText(content)
+			: content;
+		if (typeof plain !== "string") return null;
+		text.push(plain);
+	}
+	return text.length ? text.join(" ") : null;
+}
 
-		// Check if message should be excluded
-		const shouldExclude = await verificationExtractor.shouldExcludeMessage(message, combinedText);
-		if (shouldExclude) {
-			console.log("Message excluded based on exclusion rules");
-			return null;
-		}
-
-		const verificationCode = verificationExtractor.extractVerificationCode(combinedText);
-
-		return verificationCode;
-	} catch (error) {
-		console.error("Error checking email verification code:", error);
+async function checkMessageForVerificationCode(header) {
+	try {
+		// New-mail headers can be incomplete while IMAP is still syncing.
+		const message = header.author && header.subject
+			? header
+			: await browser.messages.get(header.id);
+		const result = await verificationExtractor.inspectMessage(message, () => readMessageBody(message));
+		return result.code;
+	} catch {
+		console.error("Vericode: could not check a message.");
 		return null;
 	}
 }
@@ -166,7 +134,9 @@ async function createCodeNotification(message, text, verificationCode = null) {
 	if (settings.notificationTimeout > 0) {
 		setTimeout(() => {
 			pendingCopies.delete(notificationId);
-			browser.notifications.clear(notificationId).catch(console.error);
+			browser.notifications.clear(notificationId).catch(() => {
+				console.error("Vericode: could not clear a notification.");
+			});
 		}, settings.notificationTimeout);
 	}
 	return notificationId;
@@ -214,8 +184,8 @@ async function copyCodeAndProcessMessage(message, verificationCode) {
 		copied = true;
 		await processCopiedMessage(message.id, action);
 		return true;
-	} catch (error) {
-		console.error("Failed to copy or process verification email:", error);
+	} catch {
+		console.error(copied ? "Vericode: could not process the copied message." : "Vericode: could not copy the code.");
 		const text = copied
 			? "Code copied, but the email could not be processed. Check the email and your account settings."
 			: "Could not copy the code. The email was not moved. Open the email to copy it manually.";
@@ -252,12 +222,9 @@ async function handleNewMail(folder, messageList) {
 
 	// Check each new email
 	for (const message of messageList.messages) {
-		const verificationCode = await checkMessageForVerificationCode(message.id);
+		const verificationCode = await checkMessageForVerificationCode(message);
 
 		if (verificationCode) {
-			console.log(
-				`Found verification code in email ${message.id}: ${verificationCode}`
-			);
 			if (settings.autoCopy) {
 				await autoCopyToClipboard(message, verificationCode);
 			} else {
@@ -276,21 +243,23 @@ async function init() {
 	await loadSettings();
 
 	// Listen for new mail events
-	browser.messages.onNewMailReceived.addListener(handleNewMail);
+	browser.messages.onNewMailReceived.addListener((folder, list) =>
+		handleNewMail(folder, list).catch(() => console.error("Vericode: could not process new mail."))
+	);
 	browser.notifications.onClicked.addListener((notificationId) => {
-		handleNotificationClick(notificationId).catch(console.error);
+		handleNotificationClick(notificationId).catch(() => {
+			console.error("Vericode: could not handle a notification click.");
+		});
 	});
 	browser.notifications.onClosed.addListener((notificationId) => {
 		pendingCopies.delete(notificationId);
 	});
-	browser.storage.onChanged.addListener((_, __) => {
-		loadSettings();
+	browser.storage.onChanged.addListener(() => {
+		loadSettings().catch(() => console.error("Vericode: could not reload settings."));
 	});
-
-	console.log("Thunderbird Vericode plugin initialized");
 }
 
 // Start plugin
-init().catch((error) => {
-	console.error("Error initializing plugin:", error);
+init().catch(() => {
+	console.error("Vericode: initialization failed.");
 });
