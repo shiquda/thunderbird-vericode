@@ -63,12 +63,17 @@ async function readMessageBody(message) {
 	}
 
 	if (!parts.length) {
+		// The mail being read is itself typed message/rfc822, with its readable
+		// parts below that envelope. Attachments and forwarded messages carry a
+		// name and are skipped; the body does not.
 		function collect(part) {
-			if (part.name || part.contentType === "message/rfc822") return;
-			if (typeof part.body === "string") {
-				parts.push({ contentType: part.contentType, content: part.body });
+			for (const child of part.parts || []) {
+				if (child.name) continue;
+				if (typeof child.body === "string") {
+					parts.push({ contentType: child.contentType, content: child.body });
+				}
+				collect(child);
 			}
-			for (const child of part.parts || []) collect(child);
 		}
 		collect(full);
 	}
@@ -88,11 +93,19 @@ async function readMessageBody(message) {
 
 async function checkMessageForVerificationCode(header) {
 	try {
+		// Read the current settings before checking: a change made while an
+		// earlier message was being read must apply, not the cached copy.
+		await loadSettings();
 		// New-mail headers can be incomplete while IMAP is still syncing.
 		const message = header.author && header.subject
 			? header
 			: await browser.messages.get(header.id);
-		const result = await verificationExtractor.inspectMessage(message, () => readMessageBody(message));
+		// Settings can change while the body is fetched, so the reader refreshes
+		// them first: the final decision must not use the copy from before.
+		const result = await verificationExtractor.inspectMessage(message, async () => {
+			await loadSettings();
+			return readMessageBody(message);
+		});
 		return result.code;
 	} catch {
 		console.error("Vericode: could not check a message.");

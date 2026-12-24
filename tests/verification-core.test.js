@@ -58,6 +58,34 @@ test("Keyword proximity cannot turn a ruble amount or a discount into a code", a
 	assert.equal(extractor.extractVerificationCode("Ваш код – 0482 руб. Verification code: 123456"), "123456");
 });
 
+test("A real code next to a ruble amount or a discount is still delivered", () => {
+	const extractor = new VerificationCodeExtractor();
+	for (const text of [
+		"Ваш код – 0482 руб. Verification code: 123456",
+		"Ваш код – 0482 на скидку. Your verification code is 123456.",
+		"Ваш код – 0482 ₽. Your verification code is 123456.",
+	]) {
+		assert.equal(extractor.extractVerificationCode(text), "123456", text);
+	}
+});
+
+test("The Russian subject phrase keeps its leading zeros and rejects fragments", () => {
+	const extractor = new VerificationCodeExtractor();
+	for (const subject of ["Ваш код – 0482", "ВАШ\u00a0КОД\u202f—\u00a00482", "Ваш код: 0482."]) {
+		assert.equal(extractor.matchSubjectCode(subject)?.code, "0482", subject);
+	}
+	// A range, a price or a date is not the value the phrase announces.
+	for (const subject of ["Ваш код – 0482-34", "Ваш код – 0482.34", "Ваш код – 0482/34", "Ваш код – 0482 руб.", "Ваш код – 01.04.2026"]) {
+		assert.equal(extractor.matchSubjectCode(subject)?.code ?? null, null, subject);
+	}
+});
+
+test("The phrase is not a claim when it sits inside ordinary text", () => {
+	const extractor = new VerificationCodeExtractor();
+	// A sentence that merely ends in the phrase must not deliver the number.
+	assert.equal(extractor.extractVerificationCode("Notice Ваш код – 0482"), null);
+});
+
 test("Standalone subjects respect custom patterns in their original context", async () => {
 	const extractor = new VerificationCodeExtractor({
 		regexItems: [{ pattern: "(?<=: )[0-9]{6}(?![0-9])", priority: 1 }],

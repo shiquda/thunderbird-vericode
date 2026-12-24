@@ -111,6 +111,53 @@ test("An exact Russian subject can notify before IMAP delivers the body", async 
 	assert.deepEqual(result.notices, ["Verification code: 0482."]);
 });
 
+test("A pattern change during the body read rejects the previously matched subject code", async () => {
+	// Auto-copy plus archive is the setup that would act on a stale match.
+	const settings = { regexItems: [{ pattern: "\\b[0-9]{4,8}\\b", priority: 1 }], autoCopy: true, postCopyAction: "archive" };
+	const app = await setup({ settings });
+	const message = Object.assign(app.messages.get(1), { subject: "Ваш код – 0482", author: "sender@example.invalid" });
+	// The user saves narrower patterns while this mail is being checked, so
+	// every later settings read returns six digits only.
+	app.browser.messages.getFull = async () => ({ body: "Hello" });
+	app.browser.messages.listInlineTextParts = async () => [{ contentType: "text/plain", content: "Hello" }];
+	const stored = app.browser.storage.local.get;
+	app.browser.storage.local.get = async defaults => ({
+		...await stored(defaults), regexItems: [{ pattern: "\\b[0-9]{6}\\b", priority: 1 }],
+	});
+	await app.listeners.newMail[0](message.folder, { messages: [message] });
+	assert.equal(app.state.clipboard, null, "the stale 4-digit code must not be copied");
+	assert.deepEqual(app.state.operations, [], "the email must not be archived");
+	assert.deepEqual([...app.state.notifications.values()].map(item => item.message), []);
+});
+
+test("The body still delivers a code when the subject phrase is rejected", async () => {
+	// "Ваш код – 0482" there is a price-like line, but the body carries a real code.
+	const result = await receive({
+		subject: "Ваш код – 0482 руб.",
+		body: "Your verification code is 123456.",
+	});
+	assert.deepEqual(result.notices, ["Verification code: 123456."]);
+});
+
+test("The fallback reads a body below the message/rfc822 envelope and skips nested mail", async () => {
+	// Thunderbird reports the whole message itself as message/rfc822, with the
+	// readable parts below it. A nested message is an attachment, not the body.
+	const full = {
+		contentType: "message/rfc822",
+		parts: [{
+			contentType: "message/rfc822",
+			parts: [
+				{ contentType: "text/plain", body: "Your verification code is 492308." },
+				{ contentType: "message/rfc822", name: "forwarded.eml", parts: [{ contentType: "text/plain", body: "x" }] },
+			],
+		}],
+	};
+	for (const inline of [async () => { throw new Error("Unsupported"); }, async () => []]) {
+		const result = await receive({ subject: "Sign in", full, inline });
+		assert.deepEqual(result.notices, ["Verification code: 492308."]);
+	}
+});
+
 test("Content rules distinguish unavailable mail from an available empty body", async () => {
 	const settings = { excludeRegex: "ignore me" };
 	for (const subject of ["Ваш код – 0482", "Your verification code is 492308"]) {
