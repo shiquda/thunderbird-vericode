@@ -3,8 +3,7 @@
  * Listens for new emails, detects verification codes, and adds copy functionality to system notifications
  */
 
-// Store settings
-let settings = {
+const defaultSettings = {
 	notificationTimeout: 15000, // Notification display time (milliseconds)
 	enabled: true,
 	autoCopy: false,
@@ -15,37 +14,24 @@ let settings = {
 	excludeRegex: "",
 };
 
-// Create verification code extractor instance
-let verificationExtractor = new VerificationCodeExtractor();
+let settings;
+const verificationExtractor = new VerificationCodeExtractor();
 
 // Only notifications created for copying have an entry here.
 const pendingCopies = new Map();
 let nextNotificationId = 0;
-let settingsLoadVersion = 0;
+let latestSettingsLoad;
 
-// Load settings
 function loadSettings() {
-	const version = ++settingsLoadVersion;
-	return browser.storage.local
-		.get({
-			notificationTimeout: 15000,
-			enabled: true,
-			autoCopy: false,
-			postCopyAction: "none",
-			regexItems: [],
-			keywords: "",
-			excludedEmails: "",
-			excludeRegex: "",
-		})
-		.then((result) => {
-			if (version !== settingsLoadVersion) return settings;
-			settings = result;
-
-			// Update verification extractor configuration
-			verificationExtractor.updateConfig(settings);
-
-			return settings;
-		});
+	const pending = browser.storage.local.get(defaultSettings).then(result => {
+		// A superseded reader must wait for the newer settings, not use the old cache.
+		if (pending !== latestSettingsLoad) return latestSettingsLoad;
+		settings = result;
+		verificationExtractor.updateConfig(settings);
+		return settings;
+	});
+	latestSettingsLoad = pending;
+	return pending;
 }
 
 // Empty text is valid. An unavailable body must not clear a content exclusion.
@@ -63,12 +49,12 @@ async function readMessageBody(message) {
 	}
 
 	if (!parts.length) {
-		// The mail being read is itself typed message/rfc822, with its readable
-		// parts below that envelope. Attachments and forwarded messages carry a
-		// name and are skipped; the body does not.
+		// Only the outer message/rfc822 is the current mail. Attachments and
+		// embedded messages can be anonymous.
 		function collect(part) {
 			for (const child of part.parts || []) {
-				if (child.name) continue;
+				if (child.name || child.contentType === "message/rfc822" ||
+					child.headers?.["content-disposition"]?.some(value => /^\s*attachment\b/i.test(value))) continue;
 				if (typeof child.body === "string") {
 					parts.push({ contentType: child.contentType, content: child.body });
 				}
@@ -93,18 +79,16 @@ async function readMessageBody(message) {
 
 async function checkMessageForVerificationCode(header) {
 	try {
-		// Read the current settings before checking: a change made while an
-		// earlier message was being read must apply, not the cached copy.
-		await loadSettings();
 		// New-mail headers can be incomplete while IMAP is still syncing.
 		const message = header.author && header.subject
 			? header
 			: await browser.messages.get(header.id);
-		// Settings can change while the body is fetched, so the reader refreshes
-		// them first: the final decision must not use the copy from before.
+		if (!(await loadSettings()).enabled) return null;
 		const result = await verificationExtractor.inspectMessage(message, async () => {
+			const body = await readMessageBody(message);
+			// A storage change notification may still be pending when IMAP finishes.
 			await loadSettings();
-			return readMessageBody(message);
+			return body;
 		});
 		return result.code;
 	} catch {
@@ -188,11 +172,14 @@ async function processCopiedMessage(messageId, action) {
 
 // Snapshot the chosen action before copying; settings changes during the
 // clipboard operation must not turn an in-flight copy into a different action.
-async function copyCodeAndProcessMessage(message, verificationCode) {
+async function copyCodeAndProcessMessage(message, verificationCode, action) {
 	let copied = false;
 	try {
-		// Read persisted settings rather than a possibly stale background cache.
-		const { postCopyAction: action } = await browser.storage.local.get({ postCopyAction: "none" });
+		// A click may be much later than delivery. Automatic copies already
+		// have the action from the settings used to approve this code.
+		if (action === undefined) {
+			action = (await browser.storage.local.get({ postCopyAction: "none" })).postCopyAction;
+		}
 		await navigator.clipboard.writeText(verificationCode);
 		copied = true;
 		await processCopiedMessage(message.id, action);
@@ -224,7 +211,7 @@ async function createNotificationWithCopyButton(message, verificationCode) {
 }
 
 async function autoCopyToClipboard(message, verificationCode) {
-	if (await copyCodeAndProcessMessage(message, verificationCode)) {
+	if (await copyCodeAndProcessMessage(message, verificationCode, settings.postCopyAction)) {
 		await createCodeNotification(message, `Wrote verification code to clipboard: ${verificationCode}`);
 	}
 }
@@ -236,6 +223,7 @@ async function handleNewMail(folder, messageList) {
 	// Check each new email
 	for (const message of messageList.messages) {
 		const verificationCode = await checkMessageForVerificationCode(message);
+		if (!settings.enabled) return;
 
 		if (verificationCode) {
 			if (settings.autoCopy) {

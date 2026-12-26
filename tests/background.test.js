@@ -111,23 +111,48 @@ test("An exact Russian subject can notify before IMAP delivers the body", async 
 	assert.deepEqual(result.notices, ["Verification code: 0482."]);
 });
 
-test("A pattern change during the body read rejects the previously matched subject code", async () => {
-	// Auto-copy plus archive is the setup that would act on a stale match.
-	const settings = { regexItems: [{ pattern: "\\b[0-9]{4,8}\\b", priority: 1 }], autoCopy: true, postCopyAction: "archive" };
-	const app = await setup({ settings });
-	const message = Object.assign(app.messages.get(1), { subject: "Ваш код – 0482", author: "sender@example.invalid" });
-	// The user saves narrower patterns while this mail is being checked, so
-	// every later settings read returns six digits only.
-	app.browser.messages.getFull = async () => ({ body: "Hello" });
-	app.browser.messages.listInlineTextParts = async () => [{ contentType: "text/plain", content: "Hello" }];
-	const stored = app.browser.storage.local.get;
-	app.browser.storage.local.get = async defaults => ({
-		...await stored(defaults), regexItems: [{ pattern: "\\b[0-9]{6}\\b", priority: 1 }],
+for (const [name, patch] of [
+	["six-digit patterns only", { regexItems: [{ pattern: "\\b[0-9]{6}\\b", priority: 1 }] }],
+	["detection disabled", { enabled: false }],
+	["sender excluded", { excludedEmails: "sender@example.invalid" }],
+	["content excluded", { excludeRegex: "Hello" }],
+	["automatic copy disabled", { autoCopy: false }],
+]) {
+	test(`Settings saved during the body read: ${name}`, async () => {
+		const settings = { excludeRegex: "ignore", autoCopy: true, postCopyAction: "archive" };
+		const app = await setup({ settings });
+		const message = Object.assign(app.messages.get(1), { subject: "Ваш код – 0482", author: "sender@example.invalid" });
+		// Change persisted settings inside the read, before storage.onChanged fires.
+		app.browser.messages.getFull = async () => {
+			Object.assign(settings, patch);
+			return { body: "Hello" };
+		};
+		app.browser.messages.listInlineTextParts = async () => [{ contentType: "text/plain", content: "Hello" }];
+		await app.listeners.newMail[0](message.folder, { messages: [message] });
+		assert.equal(app.state.clipboard, null);
+		assert.deepEqual(app.state.operations, []);
+		assert.deepEqual([...app.state.notifications.values()].map(item => item.message),
+			patch.autoCopy === false ? ["Verification code: 0482."] : []);
 	});
-	await app.listeners.newMail[0](message.folder, { messages: [message] });
-	assert.equal(app.state.clipboard, null, "the stale 4-digit code must not be copied");
-	assert.deepEqual(app.state.operations, [], "the email must not be archived");
-	assert.deepEqual([...app.state.notifications.values()].map(item => item.message), []);
+}
+
+test("New mail waits for a newer settings read that is still pending", async () => {
+	const app = await setup({ settings: { autoCopy: true, postCopyAction: "archive" } });
+	const message = { id: 1, subject: "Ваш код – 0482", author: "sender@example.invalid" };
+	const reads = [];
+	app.browser.storage.local.get = defaults => new Promise(resolve => {
+		reads.push(enabled => resolve({ ...defaults, enabled, autoCopy: true, postCopyAction: "archive", notificationTimeout: 0 }));
+	});
+	const delivery = app.listeners.newMail[0]({}, { messages: [message] });
+	const newer = app.evaluate("loadSettings()");
+	reads[0](true);
+	// Let the earlier read finish while the new preference is still loading.
+	await new Promise(resolve => setImmediate(resolve));
+	reads[1](false);
+	await Promise.all([newer, delivery]);
+	assert.equal(app.state.clipboard, null);
+	assert.deepEqual(app.state.operations, []);
+	assert.equal(app.state.notifications.size, 0);
 });
 
 test("The body still delivers a code when the subject phrase is rejected", async () => {
@@ -140,21 +165,18 @@ test("The body still delivers a code when the subject phrase is rejected", async
 });
 
 test("The fallback reads a body below the message/rfc822 envelope and skips nested mail", async () => {
-	// Thunderbird reports the whole message itself as message/rfc822, with the
-	// readable parts below it. A nested message is an attachment, not the body.
-	const full = {
-		contentType: "message/rfc822",
-		parts: [{
-			contentType: "message/rfc822",
-			parts: [
-				{ contentType: "text/plain", body: "Your verification code is 492308." },
-				{ contentType: "message/rfc822", name: "forwarded.eml", parts: [{ contentType: "text/plain", body: "x" }] },
-			],
-		}],
-	};
+	const parts = [
+		{ contentType: "message/rfc822", parts: [{ contentType: "text/plain", body: "Verification code: 111111" }] },
+		{ contentType: "text/plain", headers: { "content-disposition": ["attachment"] }, body: "Verification code: 222222" },
+		{ contentType: "text/plain", name: "note.txt", body: "Verification code: 333333" },
+	];
+	const full = { contentType: "message/rfc822", partName: "", parts: [{ contentType: "multipart/mixed", parts }] };
 	for (const inline of [async () => { throw new Error("Unsupported"); }, async () => []]) {
-		const result = await receive({ subject: "Sign in", full, inline });
-		assert.deepEqual(result.notices, ["Verification code: 492308."]);
+		const sample = { subject: "Sign in", full, inline };
+		assert.deepEqual((await receive(sample)).notices, []);
+		parts.push({ contentType: "text/plain", body: "Your verification code is 492308." });
+		assert.deepEqual((await receive(sample)).notices, ["Verification code: 492308."]);
+		parts.pop();
 	}
 });
 

@@ -69,6 +69,13 @@ test("A real code next to a ruble amount or a discount is still delivered", () =
 	}
 });
 
+test("An eight-digit subject code can immediately follow the separator", async () => {
+	const extractor = new VerificationCodeExtractor();
+	const subject = "Ваш код:01234567";
+	assert.equal((await extractor.inspectMessage({ subject }, () => null)).code, "01234567");
+	assert.equal((await extractor.testExtraction(subject)).code, "01234567");
+});
+
 test("The Russian subject phrase keeps its leading zeros and rejects fragments", () => {
 	const extractor = new VerificationCodeExtractor();
 	for (const subject of ["Ваш код – 0482", "ВАШ\u00a0КОД\u202f—\u00a00482", "Ваш код: 0482."]) {
