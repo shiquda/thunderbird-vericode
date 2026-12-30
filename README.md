@@ -70,16 +70,18 @@ This feature requires the `messagesMove` permission. For server-backed accounts,
 Saved keyword and regex lists are preserved. If you previously saved numeric-only patterns, add a mixed letter-digit pattern such as `\b(?=[A-Za-z0-9]*[0-9])(?=[A-Za-z0-9]*[A-Za-z])[A-Za-z0-9]{4,8}\b` to enable those codes. Add `authentication` and `password` to an older keyword list for one-time password emails.
 
 #### Exclusion Rules
-- **Excluded email addresses**: Skip detection from specific senders
+- **Excluded email addresses**: Vericode checks this list before requesting the message body. If the list is enabled, it skips messages from listed senders and messages whose sender cannot be verified.
   - Example: `noreply@bank.com, marketing@company.com`
 - **Exclusion regex patterns**: Skip emails matching certain content patterns
   - Example: `.*promotional.*` to exclude promotional emails
   - One pattern per line
 
+An exact Russian subject such as `Ваш код – 0482` can be checked before the message body is available. The configured code patterns still apply. Content exclusions require a readable body, even for an exact subject.
+
 ### Testing Your Configuration
 
 1. In the settings page, open **Test your settings** below the configuration
-2. Paste a sample email text containing a verification code
+2. Paste the subject on the first line and the message body below it. Leave the first line blank for a body-only sample.
 3. Click the "Test" button
 4. The results will show:
    - Whether a code was detected
