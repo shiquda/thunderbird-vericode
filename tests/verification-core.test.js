@@ -227,7 +227,7 @@ test("Contextual alphanumeric codes: mixed letters and digits", () => {
 test("Single contextual authentication keyword triggers detection", () => {
 	const extractor = new VerificationCodeExtractor();
 
-	// 'authentication' matches both 'authentication' and 'authenticat'
+	// An explicit field does not need two overlapping keyword matches.
 	assert.equal(
 		extractor.extractVerificationCode("Authentication: 849201"),
 		"849201"
@@ -386,7 +386,7 @@ test("Local delivery binding reports which rule accepted the code", () => {
 	assert.deepEqual({ code: suffixed.code, tier: suffixed.tier }, { code: "908172", tier: 2 });
 
 	const unbound = extractor.extractWithEvidence("Verification login notice. Reference 908172.");
-	assert.equal(unbound.tier, 6);
+	assert.equal(unbound.code, null);
 });
 
 test("A contradicting local label rejects that occurrence, not the whole message", () => {
@@ -432,6 +432,79 @@ test("Pure-letter codes need explicit binding and never beat numeric codes", () 
 		extractor.extractVerificationCode("Your verification code is 908172. Thank you."),
 		"908172"
 	);
+});
+
+test("Localized delivery labels work in both the panel and incoming mail", async () => {
+	const saved = new VerificationCodeExtractor({
+		regexItems: module.exports.DEFAULT_CODE_PATTERNS,
+		keywords: module.exports.DEFAULT_VERIFICATION_KEYWORDS.join(", "),
+	});
+	const defaults = new VerificationCodeExtractor();
+	for (const [body, code] of [
+		["認証コードは 017492 です。", "017492"],
+		["인증 코드는 308441입니다.", "308441"],
+		["Dein Sicherheitscode lautet: 873-159.", "873159"],
+		["074923 est votre code de sécurité.", "074923"],
+		["رمز التحقق: ١٢٣٤٥٦", "123456"],
+		["رمز التحقق: ۰۱۲۳۴۵", "012345"],
+		["Seu código de segurança é 397051.", "397051"],
+		["Код для входа: 9457.", "9457"],
+		["验证码：０３０８１７", "030817"],
+		["請輸入以下驗證碼：\n029 315\n客服編號：812677", "029315"],
+		["आपका ओटीपी २३४५६७ है।", "234567"],
+		["Güvenlik kodunuz: 095468", "095468"],
+		["Desafio de dois fatores\n4649 1092\nEste código expira em 10 minutos.", "46491092"],
+		["身份验证质询\n6143\n此验证码将在 10 分钟后失效。", "6143"],
+		["Identité\nbXrLpZ\nCe code expire dans 5 minutes.", "bXrLpZ"],
+		["Your verification code is 732010.\n> Previous verification code: 879200", "732010"],
+	]) {
+		assert.equal((await defaults.inspectMessage({ subject: "Notice" }, () => body)).code, code, body);
+		assert.equal((await saved.testExtraction("Notice\n" + body)).code, code, body);
+	}
+});
+
+test("Non-deliveries and competing codes do not trigger a copy", () => {
+	const extractor = new VerificationCodeExtractor();
+	for (const text of [
+		"Authentication completed. Ticket reference: 881200",
+		"本次登录无需输入验证码，设备序列号末六位：271188。",
+		"Meeting ID: 244 7677 2090. Passcode: 617389.",
+		"Aucun code de vérification requis.\nOrder #\n0000224",
+		"Verification code: 1234-5678 USD",
+		"Your verification code is 187342. Your verification code is 703916.",
+		"Re: Your verification code\n> Your verification code is 857132",
+		"The following\none-time code\nshould only be used once.",
+		"验证码使用说明\n这是示例，切勿输入。\n验证码：123456",
+		"Verification code expired.\nReference\n029135",
+		"Order # 840129\nThis code expires in 5 minutes.",
+	]) assert.equal(extractor.extractVerificationCode(text), null, text);
+	assert.equal(extractor.extractVerificationCode("OTP: 012345. OTP: 012345."), "012345");
+});
+
+test("A subject must not label a template heading or unrelated field in the body", async () => {
+	const extractor = new VerificationCodeExtractor();
+	for (const body of [
+		"HERO\nWelcome to your account",
+		"Checkout voucher code: SAVE25.",
+		"Reference code: 868349.",
+		"會議密碼：618959。",
+		"取貨碼：647042。",
+		"User: 5907-0135\nThis code expires in 10 minutes.",
+	]) {
+		assert.equal((await extractor.testExtraction("Your verification code\n" + body)).success, false, body);
+	}
+	assert.equal((await extractor.testExtraction("Your verification code\n013568")).code, "013568");
+	const result = await extractor.testExtraction("Your verification code\nHERO\nWelcome\n013568\nThis code expires in 5 minutes.");
+	assert.equal(result.code, "013568");
+});
+
+test("Localized matching honors exclusions and does not extend custom regexes", async () => {
+	const sample = "Notice\n認証コード：０１２３４５";
+	const blocked = new VerificationCodeExtractor({ excludeRegex: "０１２３４５" });
+	assert.equal((await blocked.testExtraction(sample)).reason, "excluded");
+	const custom = new VerificationCodeExtractor({ regexItems: [{ pattern: "\\b[0-9]{4}\\b", priority: 1 }] });
+	assert.equal((await custom.testExtraction(sample)).success, false);
+	assert.equal(custom.extractVerificationCode("認証コード：123-456"), null);
 });
 
 test("Traditional Chinese verification mail is detected", () => {

@@ -60,11 +60,11 @@ This feature requires the `messagesMove` permission. For server-backed accounts,
 #### Detection Configuration
 - **Regex patterns**: Define regular expressions to match verification codes
   - Default patterns match 4–8 digit numbers and 4–8 character codes containing both letters and digits
-  - Mixed letter-digit codes need nearby verification context; pure-letter and grouped-digit codes are recognised only when an explicit delivery label is present
+  - The defaults recognize grouped digits and letter-only codes when a nearby label, instruction or expiry sentence identifies the code
   - Each pattern has a priority (lower numbers = higher priority)
 - **Verification keywords**: Words that help identify verification code context
   - Default includes: code, verif, login, authentication, password, 验证, 登录, 驗證碼, 登入, etc.
-  - At least 2 different keyword matches are required, except a custom list containing only one keyword, or when the email carries an explicit delivery label such as `验证码：`
+  - With default settings, keywords alone cannot turn a nearby number into a code. Custom rules can use two distinct keywords, or one if the list contains only one.
 - **Test Area**: Paste sample email text to test your configuration
 
 Saved keyword and regex lists are preserved. If you previously saved numeric-only patterns, add a mixed letter-digit pattern such as `\b(?=[A-Za-z0-9]*[0-9])(?=[A-Za-z0-9]*[A-Za-z])[A-Za-z0-9]{4,8}\b` to enable those codes. Add `authentication` and `password` to an older keyword list for one-time password emails.
@@ -102,10 +102,10 @@ The plugin uses a deterministic, explainable process:
 3. **Delivery Evidence**: Grades each candidate by how it is presented, not only by distance:
    - an explicit label beside the value (`verification code is`, `OTP:`, `验证码：`, `您的登入驗證碼為`) outranks a merely closer unrelated number
    - a generic label (`code:`, `password:`, `token:`) is weak evidence and never bypasses address, phone, postal or amount exclusions
-   - grouped digits (`123-456`) and pure-letter codes are only accepted under an explicit delivery label, and pure letters never displace an ordinary numeric code
+   - a localized label such as `認証コード` or a short expiry sentence immediately after the code can identify a value even without English keywords
 4. **Candidate Filtering**: Rejects street-address, postal-code, phone-number, date, amount and account-suffix matches. A value inside a link is dropped only for that occurrence; if the same code also appears in the text, it is still found
-5. **Context Requirement**: At least two different verification words are needed, except when the configured list has a single keyword, or when a clear delivery label is present
-6. **Selection**: Prefers the strongest delivery evidence, then the closest verification word, then pattern priority
+5. **Context Requirement**: Default rules ignore quoted lines starting with `>` and reject numbers supported only by keyword proximity
+6. **Selection**: Default rules skip a message when different values tie for the strongest evidence. Custom rules use keyword distance and pattern priority to break ties.
 7. **Exclusion Filtering**: Applies sender and content-based exclusion rules
 
 Every extraction can report which rule accepted the value (`extractWithEvidence`), so detection remains explainable rather than a black box.
@@ -146,6 +146,26 @@ Every extraction can report which rule accepted the value (`extractWithEvidence`
 2. Run `pnpm install` to install the dependencies
 3. Run `pnpm run build` to pack the plugin into a `.xpi` file
 4. Run `pnpm test` to check code detection against regression examples
+
+### Benchmarking detection
+
+`pnpm test` runs offline. To compare detection changes on [OTPBench](https://github.com/samzong/otpx/tree/c657d13528e19b6af40830bcadd02e62d3ecd723/bench), install [uv](https://docs.astral.sh/uv/) and run from the repository root:
+
+```sh
+pnpm benchmark:download
+pnpm benchmark dev
+pnpm benchmark test
+pnpm benchmark train
+pnpm benchmark test --flat
+```
+
+Only the first command requires network access. It downloads the pinned generator and templates, checks the archive, and builds 24,000 synthetic messages with seed `2026`. The generated JSONL files stay in `benchmark/data/`, outside Git and the extension package. The scoring script uses Node.js and the local detection core. It never reads your inbox.
+
+Use `dev` (3,600 messages) while editing rules. Compare the same split before and after a change. `test` (6,000) and `train` (14,400) use different source projects. All three splits have been evaluated during development and can reuse translated phrases. A score here does not predict performance on a real inbox.
+
+The report breaks down exact matches by language, code format and negative example type. Recall counts correct codes among positive messages. Precision counts correct codes among all detections, including wrong values. The false-positive rate counts detections on negative messages. Leading zeros and case matter; spaces and hyphens between digits in the expected code are ignored. Use the reported IDs to inspect failures in the matching JSONL file and add focused regressions to `tests/verification-core.test.js`.
+
+The HTML conversion keeps visible text nodes on separate lines. `--flat` collapses body whitespace to test sensitivity to layout. Neither mode reproduces Thunderbird's HTML conversion exactly.
 
 ### Architecture
 
