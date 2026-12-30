@@ -84,46 +84,70 @@ async function setup({ action = "none", writeClipboard, trash = true, failMove =
 	};
 }
 
-// Persisting a settings change schedules loadSettings(). When the parser for the
-// sender is still running, that read must win over the cached rules.
-for (const [name, mail, patch, expected] of [
-	["detection disabled", {}, { enabled: false }, []],
-	["sender excluded", {}, { excludedEmails: "sender@example.invalid" }, []],
-	["six-digit patterns only", {}, { regexItems: [{ pattern: "\\b[0-9]{6}\\b", priority: 1 }] }, []],
-	["content excluded", { body: "Private. Your code is 123456." }, { excludeRegex: "Private" }, []],
-]) {
-	test(`A settings change while the sender is parsed: ${name}`, async () => {
-		const settings = { enabled: true, autoCopy: true, postCopyAction: "archive" };
-		const app = await setup({ settings });
-		const message = Object.assign(app.messages.get(1), { subject: "Ваш код – 0482", author: "sender@example.invalid", ...mail });
-		app.browser.messages.getFull = async () => ({ body: mail.body ?? "" });
-		app.browser.messages.listInlineTextParts = async () => [{ contentType: "text/plain", content: mail.body ?? "" }];
-
-		let finishParse;
-		const parsing = new Promise(resolve => { finishParse = resolve; });
-		let parsed = false;
-		app.browser.messengerUtilities.parseMailboxString = async () => {
-			await null;
-			if (parsed) return [{ name: "sender", email: "sender@example.invalid" }];
-			parsed = true;
-			await parsing;
-			return [{ name: "sender", email: "sender@example.invalid" }];
-		};
-
-		// The user saves settings while the sender is parsed: the change is stored
-		// before storage.onChanged has fired and wins over the cached rules.
-		const delivery = app.listeners.newMail[0](message.folder, { messages: [message] });
-		Object.assign(settings, patch);
-		finishParse();
-		await delivery;
-		assert.equal(app.state.clipboard, null, name);
-		assert.deepEqual(app.state.operations, [], name);
-		assert.deepEqual([...app.state.notifications.values()].map(item => item.message), expected, name);
-		// A code accepted before the change must not be offered for a later click.
-		await Promise.all([...app.state.notifications.keys()].map(id => app.click(id)));
-		assert.equal(app.state.clipboard, null, name);
-	});
+for (const path of ["subject", "body"]) {
+	for (const [name, patch] of [
+		["detection disabled", { enabled: false }],
+		["sender excluded", { excludedEmails: "sender@example.invalid" }],
+		["six-digit patterns only", { regexItems: [{ pattern: "\\b[0-9]{6}\\b", priority: 1 }] }],
+		["content excluded", { excludeRegex: "Private" }],
+		["automatic copy disabled", { autoCopy: false }],
+	]) {
+		test(`Settings saved during ${path} sender check: ${name}`, async () => {
+			const settings = {
+				autoCopy: true, postCopyAction: "archive", excludedEmails: "other@example.invalid",
+				excludeRegex: path === "body" ? "ignore" : "",
+			};
+			const app = await setup({ settings });
+			const message = { id: 1, subject: "Ваш код – 0482", author: "sender@example.invalid" };
+			let bodyRead = false;
+			app.browser.messages.getFull = async () => {
+				bodyRead = true;
+				return { parts: [{ contentType: "text/plain", body: "Private" }] };
+			};
+			app.browser.messages.listInlineTextParts = async () => [];
+			let saved = false;
+			app.browser.messengerUtilities.parseMailboxString = async email => {
+				if (!saved && bodyRead === (path === "body")) {
+					// The write is persisted, but storage.onChanged hasn't fired yet.
+					Object.assign(settings, patch);
+					saved = true;
+				}
+				return [{ email }];
+			};
+			await app.listeners.newMail[0]({}, { messages: [message] });
+			assert.equal(saved, true);
+			assert.equal(app.state.clipboard, null);
+			assert.deepEqual(app.state.operations, []);
+			assert.deepEqual([...app.state.notifications.values()].map(item => item.message),
+				patch.autoCopy === false ? ["Verification code: 0482."] : []);
+		});
+	}
 }
+
+test("A sender excluded while incomplete headers load cannot trigger an automatic copy", async () => {
+	const settings = { autoCopy: true, postCopyAction: "archive" };
+	const app = await setup({ settings });
+	app.browser.messages.get = async id => {
+		settings.excludedEmails = "sender@example.invalid";
+		return { id, author: settings.excludedEmails, subject: "Ваш код – 0482" };
+	};
+	await app.listeners.newMail[0]({}, { messages: [{ id: 1 }] });
+	assert.equal(app.state.clipboard, null);
+	assert.deepEqual(app.state.operations, []);
+	assert.equal(app.state.notifications.size, 0);
+});
+
+test("An unreadable message does not suppress a later code in the batch", async () => {
+	const app = await setup();
+	app.browser.messages.getFull = async () => { throw new Error("Not ready"); };
+	await app.listeners.newMail[0]({}, { messages: [
+		{ id: 1, subject: "Sign in", author: "first@example.invalid" },
+		{ id: 2, subject: "Ваш код – 0482", author: "second@example.invalid" },
+	] });
+	assert.deepEqual([...app.state.notifications.values()].map(item => item.message), ["Verification code: 0482."]);
+	await app.click([...app.state.notifications.keys()][0]);
+	assert.equal(app.state.clipboard, "0482");
+});
 
 async function receive({
 	subject = "Ваш код – 0482", body, settings = {}, author = "sender@example.invalid",
@@ -506,10 +530,10 @@ test("Rapid settings changes cannot turn off the latest automatic-copy selection
 		// superseded read only lost the race for the cache.
 		browser.storage.local.get = async defaults => ({ ...defaults, ...settings });
 		settings.autoCopy = false;
-		checkMessageForVerificationCode = async () => ({ author: "Second", code: "654321" });
-		await handleNewMail({}, { messages: [{ id: 2, author: "Second" }] });
+		const messages = [{ id: 2, author: "Second", subject: "Ваш код – 654321" }];
+		await handleNewMail({}, { messages });
 		settings.autoCopy = true;
-		await handleNewMail({}, { messages: [{ id: 2, author: "Second" }] });
+		await handleNewMail({}, { messages });
 	})()`);
 	assert.equal(app.state.clipboard, "654321");
 	assert.deepEqual(app.state.operations, []);

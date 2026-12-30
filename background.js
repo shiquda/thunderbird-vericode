@@ -80,20 +80,18 @@ async function readMessageBody(message) {
 async function checkMessageForVerificationCode(header) {
 	try {
 		// New-mail headers can be incomplete while IMAP is still syncing.
-		const message = header.author && header.subject
-			? header
-			: await browser.messages.get(header.id);
-		// The sender parse is asynchronous too, so settings saved while it runs
-		// must be applied before any rule is checked, not only after the body.
-		if (!(await loadSettings()).enabled) return null;
+		let message = header;
+		if (!header.author || !header.subject) {
+			message = await browser.messages.get(header.id);
+			if (!(await loadSettings()).enabled) return null;
+		}
 		const result = await verificationExtractor.inspectMessage(message, async () => {
 			const body = await readMessageBody(message);
 			// A storage change notification may still be pending when IMAP finishes.
 			await loadSettings();
 			return body;
-		});
-		if (!(await loadSettings()).enabled) return null;
-		return { author: message.author, code: result.code };
+		}, loadSettings);
+		return result.code ? { message, code: result.code } : null;
 	} catch {
 		console.error("Vericode: could not check a message.");
 		return null;
@@ -221,26 +219,19 @@ async function autoCopyToClipboard(message, verificationCode) {
 
 // Handle new mail
 async function handleNewMail(folder, messageList) {
-	if (!(await loadSettings()).enabled) return;
+	for (const header of messageList.messages) {
+		if (!(await loadSettings()).enabled) return;
+		const match = await checkMessageForVerificationCode(header);
+		if (!settings.enabled) return;
+		if (!match) continue;
 
-	// Check each new email
-	for (const message of messageList.messages) {
-		const { author, code } = await checkMessageForVerificationCode(message);
-		// A code accepted under the rules in force while it was parsed must not be
-		// acted on after the user changed them.
-		const applied = await loadSettings();
-		if (!applied.enabled || author !== message.author) return;
-
-		if (code) {
-			if (applied.autoCopy) {
-				await autoCopyToClipboard(message, code);
-			} else {
-				await createNotificationWithCopyButton(message, code);
-			}
-
-			// Only process the first verification code found
-			break;
+		const { message, code } = match;
+		if (settings.autoCopy) {
+			await autoCopyToClipboard(message, code);
+		} else {
+			await createNotificationWithCopyButton(message, code);
 		}
+		break;
 	}
 }
 
