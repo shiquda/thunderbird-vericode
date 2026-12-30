@@ -1,3 +1,12 @@
+## 0.0.10
+
+- Detect Razer account authentication codes when the email includes instructions and an expiration time. Ordinary account numbers stay excluded.
+- Recognize Russian subjects such as `Ваш код – 0482` and preserve leading zeros. Sender exclusions and custom code patterns still apply. Content exclusions require a readable body.
+- Fall back to the MIME tree when Thunderbird returns no inline text or the lookup fails. Skip attachments and forwarded messages. An unreadable email no longer stops detection for the rest of the batch.
+- Apply settings saved while reading mail or parsing the sender before notifying, copying or moving mail. Turning off automatic copying keeps the click-to-copy notification.
+
+Thanks to sw-man for reporting both detection issues and contributing the original fixes.
+
 ## 0.0.9
 
 - Rename the add-on to `Vericode - Auto Detect & Copy Email Codes`. The notification fallback title and the settings page title now say Vericode.
