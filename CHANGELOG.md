@@ -1,3 +1,10 @@
+## 0.2.0
+
+- Recognize verification codes in more languages, including Japanese, Korean, German, French and Arabic. Vericode can also identify a code by the expiry notice that follows it.
+- Copy grouped digits without spaces or hyphens. With the default rules, full-width, Arabic-Indic, Persian and Devanagari digits are converted to ASCII digits. Leading zeros and letter case are preserved.
+- Reduce false matches on meeting passcodes, order references and quoted replies. With the default rules, Vericode skips messages when different codes have equally strong evidence.
+- Detection still runs locally. This release adds no permissions.
+
 ## 0.0.10
 
 - Detect Razer account authentication codes when the email includes instructions and an expiration time. Ordinary account numbers stay excluded.

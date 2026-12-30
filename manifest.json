@@ -1,7 +1,7 @@
 {
 	"manifest_version": 2,
 	"name": "Vericode - Auto Detect & Copy Email Codes",
-	"version": "0.0.10",
+	"version": "0.2.0",
 	"author": "shiquda",
 	"description": "Automatically detects verification codes in received emails and displays a notification that you can click to copy the code to clipboard.",
 	"browser_specific_settings": {
