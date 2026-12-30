@@ -1,10 +1,20 @@
 # Vericode for Thunderbird
 
-Copy a sign-in code from a Thunderbird notification without opening the email. Vericode looks for one-time codes in new mail on your device. By default, it waits for your click and leaves the email in your inbox.
+[![Average daily users on Thunderbird Add-ons](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Faddons.thunderbird.net%2Fapi%2Fv4%2Faddons%2Faddon%2Fthunderbird-vericode%2F&query=%24.average_daily_users&label=daily%20users&logo=thunderbird&logoColor=white&color=0969da)](https://addons.thunderbird.net/thunderbird/addon/thunderbird-vericode/)
+[![Latest GitHub release](https://img.shields.io/github/v/release/shiquda/thunderbird-vericode?logo=github&label=release&color=0969da)](https://github.com/shiquda/thunderbird-vericode/releases/latest)
+[![License](https://img.shields.io/github/license/shiquda/thunderbird-vericode?color=167661)](LICENSE)
+
+![Vericode finds 482913 in a new email. Click the notification to copy the code, or turn on automatic copying. Detection runs on your device.](docs/images/vericode-teaser.png)
 
 [Install from Thunderbird Add-ons](https://addons.thunderbird.net/thunderbird/addon/thunderbird-vericode/) · [Download the latest XPI](https://github.com/shiquda/thunderbird-vericode/releases/latest) · [What's new](CHANGELOG.md)
 
 Requires **Thunderbird 137 or later**. The store may offer an earlier version while an update is under review. To install the GitHub release, download the `.xpi` and choose **Add-ons and Themes → gear icon → Install Add-on From File…** in Thunderbird.
+
+## Turn on automatic copying
+
+**Automatic copying is off by default.** Click a Thunderbird notification to copy the code without opening the email. Vericode leaves the email in place unless you choose a [post-copy action](#choose-what-happens-after-a-match).
+
+To copy codes as soon as they arrive, open **Add-ons and Themes → Vericode → Options** in Thunderbird. Under **General**, keep **Detect verification codes** on and check **Automatically copy codes**. The change saves automatically. Each new code replaces the current clipboard contents.
 
 ## Try it without waiting for an email
 
@@ -34,7 +44,7 @@ The default rules skip quoted lines starting with `>` and leave the clipboard al
 
 ## Choose what happens after a match
 
-Turn on **Automatically copy codes** to replace the clipboard as soon as a code arrives. This can overwrite something you just copied. **Clear notifications after** controls when Vericode clears a notification, not how long your operating system shows the banner. Set it to `0` to turn off automatic clearing.
+**Clear notifications after** controls when Vericode clears a notification, not how long your operating system shows the banner. Set it to `0` to turn off automatic clearing.
 
 **After copying a code** applies to both click-to-copy and automatic copying:
 
