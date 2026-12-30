@@ -83,6 +83,8 @@ async function checkMessageForVerificationCode(header) {
 		const message = header.author && header.subject
 			? header
 			: await browser.messages.get(header.id);
+		// The sender parse is asynchronous too, so settings saved while it runs
+		// must be applied before any rule is checked, not only after the body.
 		if (!(await loadSettings()).enabled) return null;
 		const result = await verificationExtractor.inspectMessage(message, async () => {
 			const body = await readMessageBody(message);
@@ -90,7 +92,8 @@ async function checkMessageForVerificationCode(header) {
 			await loadSettings();
 			return body;
 		});
-		return result.code;
+		if (!(await loadSettings()).enabled) return null;
+		return { author: message.author, code: result.code };
 	} catch {
 		console.error("Vericode: could not check a message.");
 		return null;
@@ -218,18 +221,21 @@ async function autoCopyToClipboard(message, verificationCode) {
 
 // Handle new mail
 async function handleNewMail(folder, messageList) {
-	if (!settings.enabled) return;
+	if (!(await loadSettings()).enabled) return;
 
 	// Check each new email
 	for (const message of messageList.messages) {
-		const verificationCode = await checkMessageForVerificationCode(message);
-		if (!settings.enabled) return;
+		const { author, code } = await checkMessageForVerificationCode(message);
+		// A code accepted under the rules in force while it was parsed must not be
+		// acted on after the user changed them.
+		const applied = await loadSettings();
+		if (!applied.enabled || author !== message.author) return;
 
-		if (verificationCode) {
-			if (settings.autoCopy) {
-				await autoCopyToClipboard(message, verificationCode);
+		if (code) {
+			if (applied.autoCopy) {
+				await autoCopyToClipboard(message, code);
 			} else {
-				await createNotificationWithCopyButton(message, verificationCode);
+				await createNotificationWithCopyButton(message, code);
 			}
 
 			// Only process the first verification code found
